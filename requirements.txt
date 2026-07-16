@@ -1,0 +1,72 @@
+# Core Django and API dependencies
+Django==5.0.3
+djangorestframework==3.16.1
+django-cors-headers==4.9.0
+django-filter==25.1
+drf-yasg==1.21.10
+
+# Database
+psycopg2==2.9.10
+
+# File processing and Excel
+pandas==2.3.2
+openpyxl==3.1.5
+xlrd==2.0.2
+et_xmlfile==2.0.0
+
+# Machine Learning and NLP for feedback analysis
+scikit-learn==1.7.2
+textblob==0.19.0
+numpy==2.3.3
+scipy==1.16.2
+
+# Translation module
+deep-translator==1.11.4
+
+# PDF processing
+PyPDF2==3.0.1
+pdfminer.six==20250506
+python-docx==1.2.0
+
+# Image processing
+Pillow==11.3.0
+
+# Async processing (optional - Celery)
+celery==5.5.3
+redis==6.4.0
+kombu==5.5.4
+billiard==4.2.1
+vine==5.1.0
+
+# Web server
+gunicorn==23.0.0
+whitenoise==6.11.0
+
+# Utilities
+requests==2.32.5
+python-decouple==3.8
+python-dateutil==2.9.0.post0
+pytz==2025.2
+tqdm==4.67.1
+
+# Development and debugging
+django-silk==5.4.3
+
+# Authentication
+PyJWT==2.10.1
+drf-jwt==1.19.2
+
+# File upload and storage
+boto3==1.40.35
+botocore==1.40.35
+
+# Other utilities
+beautifulsoup4==4.13.5
+lxml==6.0.1
+certifi==2025.8.3
+charset-normalizer==3.4.3
+urllib3==2.5.0
+idna==3.10
+packaging==25.0
+setuptools==80.9.0
+six==1.17.0

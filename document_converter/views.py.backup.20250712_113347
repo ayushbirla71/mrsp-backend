@@ -1,0 +1,273 @@
+from rest_framework.views import APIView
+from rest_framework.response import Response
+from rest_framework import status
+from rest_framework.parsers import MultiPartParser, FormParser
+from django.http import HttpResponse
+from django.shortcuts import get_object_or_404
+from .models import DocumentConversion
+import os
+import logging
+
+logger = logging.getLogger(__name__)
+
+class DocumentUploadAPIView(APIView):
+    """
+    API endpoint for uploading documents for conversion
+    No authentication required
+    """
+    parser_classes = (MultiPartParser, FormParser)
+
+    def post(self, request):
+        try:
+            if 'file' not in request.FILES:
+                return Response(
+                    {'error': 'No file provided'},
+                    status=status.HTTP_400_BAD_REQUEST
+                )
+
+            uploaded_file = request.FILES['file']
+
+            # Validate file type
+            file_extension = os.path.splitext(uploaded_file.name)[1].lower()
+            if file_extension not in ['.docx', '.pdf']:
+                return Response(
+                    {'error': 'Only DOCX and PDF files are supported'},
+                    status=status.HTTP_400_BAD_REQUEST
+                )
+
+            # Create conversion record
+            conversion = DocumentConversion.objects.create(
+                original_filename=uploaded_file.name,
+                file_type=file_extension[1:],  # Remove the dot
+                uploaded_file=uploaded_file,
+                status='pending'
+            )
+
+            # Process document synchronously for now (can be made async later)
+            try:
+                # DEMO MODE LOGIC - COMMENTED OUT FOR PRODUCTION
+                # demo_mode = request.GET.get('demo', 'false').lower() == 'true'
+
+                # if demo_mode:
+                #     # Generate demo XML content
+                #     xml_content = f"""<html label="intro">
+                # <radio label="Q1">
+                #     <title>Sample question extracted from {conversion.original_filename}</title>
+                #     <row label="r1" value="1">This</row>
+                #     <row label="r2" value="2">is </row>
+                #     <row label="r3" value="3">Test XML</row>
+                #     <row label="r4" value="4">Generated in Demo Mode</row>
+                # </radio>
+                # <suspend/>
+
+                # <text label="Q2">
+                #     <title>Please provide additional comments:</title>
+                # </text>
+                # <suspend/>
+                # </html>"""
+                #     conversion.xml_content = xml_content
+                #     conversion.status = 'completed'
+                #     conversion.save()
+                # else:
+                try:
+                    from .document_processor import process_document
+                    logger.info(f"Processing document: {conversion.uploaded_file.path}")
+                    xml_content = process_document(conversion.uploaded_file.path, conversion.file_type)
+                    conversion.xml_content = xml_content
+                    conversion.status = 'completed'
+                    conversion.save()
+                    logger.info(f"Document processed successfully: {conversion.id}")
+                except Exception as proc_error:
+                    logger.error(f"Document processing error: {str(proc_error)}")
+                    raise proc_error
+            except Exception as e:
+                conversion.status = 'failed'
+                error_msg = str(e)
+
+                # Handle specific OpenAI errors with user-friendly messages
+                if 'insufficient_quota' in error_msg or 'quota' in error_msg.lower():
+                    user_friendly_error = """OpenAI API quota exceeded. This means:
+1. Your OpenAI account has reached its usage limit
+2. Your billing method may need to be updated
+3. You may need to add credits to your account
+
+Please check your OpenAI account at https://platform.openai.com/account/billing
+For now, you can use Demo Mode to test the functionality."""
+                elif 'api_key' in error_msg.lower():
+                    user_friendly_error = "OpenAI API configuration issue. Please contact support."
+                elif 'timeout' in error_msg.lower():
+                    user_friendly_error = "Processing timeout. Please try with a smaller document."
+                else:
+                    user_friendly_error = f"Document processing failed: {error_msg}"
+
+                conversion.error_message = user_friendly_error
+                conversion.save()
+                return Response(
+                    {'error': user_friendly_error},
+                    status=status.HTTP_500_INTERNAL_SERVER_ERROR
+                )
+
+            return Response({
+                'conversion_id': str(conversion.id),
+                'filename': uploaded_file.name,
+                'status': conversion.status,
+                'message': 'File processed successfully.' if conversion.status == 'completed' else 'Processing completed.'
+            }, status=status.HTTP_201_CREATED)
+
+        except Exception as e:
+            return Response(
+                {'error': f'Upload failed: {str(e)}'},
+                status=status.HTTP_500_INTERNAL_SERVER_ERROR
+            )
+
+class ConversionStatusAPIView(APIView):
+    """
+    API endpoint to check conversion status
+    No authentication required
+    """
+
+    def get(self, request, conversion_id):
+        try:
+            conversion = get_object_or_404(DocumentConversion, id=conversion_id)
+
+            response_data = {
+                'conversion_id': str(conversion.id),
+                'filename': conversion.original_filename,
+                'status': conversion.status,
+                'created_at': conversion.created_at,
+                'updated_at': conversion.updated_at,
+            }
+
+            if conversion.status == 'failed':
+                response_data['error_message'] = conversion.error_message
+            elif conversion.status == 'completed':
+                response_data['xml_available'] = True
+
+            return Response(response_data, status=status.HTTP_200_OK)
+
+        except Exception as e:
+            return Response(
+                {'error': f'Failed to get status: {str(e)}'},
+                status=status.HTTP_500_INTERNAL_SERVER_ERROR
+            )
+
+class DownloadXMLAPIView(APIView):
+    """
+    API endpoint to download the generated XML
+    No authentication required
+    """
+
+    def get(self, request, conversion_id):
+        try:
+            conversion = get_object_or_404(DocumentConversion, id=conversion_id)
+
+            if conversion.status != 'completed':
+                return Response(
+                    {'error': 'Conversion not completed yet'},
+                    status=status.HTTP_400_BAD_REQUEST
+                )
+
+            if not conversion.xml_content:
+                return Response(
+                    {'error': 'No XML content available'},
+                    status=status.HTTP_404_NOT_FOUND
+                )
+
+            # Create HTTP response with XML content
+            response = HttpResponse(
+                conversion.xml_content,
+                content_type='application/xml'
+            )
+
+            # Set filename for download
+            xml_filename = os.path.splitext(conversion.original_filename)[0] + '.xml'
+            response['Content-Disposition'] = f'attachment; filename="{xml_filename}"'
+
+            return response
+
+        except Exception as e:
+            return Response(
+                {'error': f'Download failed: {str(e)}'},
+                status=status.HTTP_500_INTERNAL_SERVER_ERROR
+            )
+
+class GetXMLContentAPIView(APIView):
+    """
+    API endpoint to get XML content for preview
+    No authentication required
+    """
+
+    def get(self, request, conversion_id):
+        try:
+            conversion = get_object_or_404(DocumentConversion, id=conversion_id)
+
+            if conversion.status != 'completed':
+                return Response(
+                    {'error': 'Conversion not completed yet'},
+                    status=status.HTTP_400_BAD_REQUEST
+                )
+
+            if not conversion.xml_content:
+                return Response(
+                    {'error': 'No XML content available'},
+                    status=status.HTTP_404_NOT_FOUND
+                )
+
+            return Response({
+                'conversion_id': str(conversion.id),
+                'filename': conversion.original_filename,
+                'xml_content': conversion.xml_content,
+                'status': conversion.status
+            }, status=status.HTTP_200_OK)
+
+        except Exception as e:
+            return Response(
+                {'error': f'Failed to get XML content: {str(e)}'},
+                status=status.HTTP_500_INTERNAL_SERVER_ERROR
+            )
+
+
+
+# api_key = "openai-key-aA5HPRqzPqufP1gsq29Hsvt2bWt7KLTulVc9vwCPnYXXVgwEPfnRoA"
+
+# OPENAI STATUS API - COMMENTED OUT FOR PRODUCTION
+# class OpenAIStatusAPIView(APIView):
+#     """
+#     API endpoint to check OpenAI API status
+#     No authentication required
+#     """
+
+#     def get(self, request):
+#         try:
+#             from openai import OpenAI
+#             from django.conf import settings
+
+#             client = OpenAI(api_key=api_key)
+
+#             # Test with a minimal request
+#             response = client.chat.completions.create(
+#                 model='gpt-4o',
+#                 messages=[{'role': 'user', 'content': 'Test'}],
+#                 max_tokens=1
+#             )
+
+#             return Response({
+#                 'status': 'success',
+#                 'message': 'OpenAI API is working correctly',
+#                 'model': 'gpt-4o'
+#             }, status=status.HTTP_200_OK)
+
+#         except Exception as e:
+#             error_msg = str(e)
+#             if 'insufficient_quota' in error_msg or 'quota' in error_msg.lower():
+#                 return Response({
+#                     'status': 'quota_exceeded',
+#                     'message': 'OpenAI API quota exceeded',
+#                     'details': 'Please check your OpenAI account billing at https://platform.openai.com/account/billing',
+#                     'suggestion': 'Use Demo Mode for testing'
+#                 }, status=status.HTTP_402_PAYMENT_REQUIRED)
+#             else:
+#                 return Response({
+#                     'status': 'error',
+#                     'message': f'OpenAI API error: {error_msg}'
+#                 }, status=status.HTTP_500_INTERNAL_SERVER_ERROR)

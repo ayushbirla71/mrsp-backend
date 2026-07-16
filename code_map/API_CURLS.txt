@@ -1,0 +1,245 @@
+================================================================================
+CODE MAP API - CURL COMMANDS
+================================================================================
+
+Replace YOUR_TOKEN with your actual JWT token.
+Replace CB_XXXXXX with your actual codebook_id.
+
+================================================================================
+STAGE 1: CODEBOOK GENERATION
+================================================================================
+
+# 1. Generate Codebook (Upload Excel file)
+curl --location 'http://localhost:8000/api/code-map/generate/' \
+--header 'Authorization: Bearer YOUR_TOKEN' \
+--form 'uploaded_file=@"/path/to/your/file.xlsx"' \
+--form 'response_column="YourColumnName"'
+
+# 2. Get Codebook by codebook_id
+curl --location 'http://localhost:8000/api/code-map/codebook/CB_XXXXXX/' \
+--header 'Authorization: Bearer YOUR_TOKEN'
+
+# 3. Get Status by Upload ID
+curl --location 'http://localhost:8000/api/code-map/status/UUID_HERE/' \
+--header 'Authorization: Bearer YOUR_TOKEN'
+
+# 4. List All Codebooks (for current user)
+curl --location 'http://localhost:8000/api/code-map/list/' \
+--header 'Authorization: Bearer YOUR_TOKEN'
+
+================================================================================
+STAGE 2: RESPONSE MAPPING
+================================================================================
+
+# 5. Start Mapping (map responses to codebook)
+curl --location 'http://localhost:8000/api/code-map/map/' \
+--header 'Authorization: Bearer YOUR_TOKEN' \
+--header 'Content-Type: application/json' \
+--data '{
+    "codebook_id": "CB_XXXXXX"
+}'
+
+# 6. Get Mapped Responses by codebook_id
+curl --location 'http://localhost:8000/api/code-map/mapping/CB_XXXXXX/' \
+--header 'Authorization: Bearer YOUR_TOKEN'
+
+# 7. Get Mapping Status by ID
+curl --location 'http://localhost:8000/api/code-map/mapping-status/UUID_HERE/' \
+--header 'Authorization: Bearer YOUR_TOKEN'
+
+================================================================================
+UPDATE APIs
+================================================================================
+
+# 8. Update Codebook (entire codebook_json or status)
+curl --location --request PATCH 'http://localhost:8000/api/code-map/codebook/CB_XXXXXX/update/' \
+--header 'Authorization: Bearer YOUR_TOKEN' \
+--header 'Content-Type: application/json' \
+--data '{
+    "codebook_json": [],
+    "status": "completed"
+}'
+
+# 9. Update Single Category in Codebook
+curl --location --request PATCH 'http://localhost:8000/api/code-map/codebook/CB_XXXXXX/category/' \
+--header 'Authorization: Bearer YOUR_TOKEN' \
+--header 'Content-Type: application/json' \
+--data '{
+    "id": "CATEGORY_UUID",
+    "category": "Updated Category Name",
+    "description": "Updated description",
+    "numericCode": 10,
+    "active": "Y"
+}'
+
+# 10. Update Mapping (entire mapped_json or status)
+curl --location --request PATCH 'http://localhost:8000/api/code-map/mapping/CB_XXXXXX/update/' \
+--header 'Authorization: Bearer YOUR_TOKEN' \
+--header 'Content-Type: application/json' \
+--data '{
+    "mapped_json": [],
+    "status": "completed"
+}'
+
+# 11. Update Single Response in Mapping
+curl --location --request PATCH 'http://localhost:8000/api/code-map/mapping/CB_XXXXXX/response/' \
+--header 'Authorization: Bearer YOUR_TOKEN' \
+--header 'Content-Type: application/json' \
+--data '{
+    "responseId": "RESPONSE_UUID",
+    "codes": {"Code1": 1, "Code2": 5},
+    "confidence": 0.95,
+    "reason": "Updated mapping reason"
+}'
+
+================================================================================
+FILTER APIs
+================================================================================
+
+# 12. Filter Codebooks
+# Query params: status, codebook_id, filename, response_column, created_after, created_before, order_by, page, page_size
+curl --location 'http://localhost:8000/api/code-map/codebooks/filter/?status=completed&page=1&page_size=20' \
+--header 'Authorization: Bearer YOUR_TOKEN'
+
+# Filter with all params example:
+curl --location 'http://localhost:8000/api/code-map/codebooks/filter/?status=completed&codebook_id=CB_&filename=survey&response_column=Q1&created_after=2024-01-01&created_before=2024-12-31&order_by=-created_at&page=1&page_size=10' \
+--header 'Authorization: Bearer YOUR_TOKEN'
+
+# 13. Filter Mappings
+# Query params: status, codebook_id, created_after, created_before, order_by, page, page_size
+curl --location 'http://localhost:8000/api/code-map/mappings/filter/?status=completed&page=1' \
+--header 'Authorization: Bearer YOUR_TOKEN'
+
+# 14. Filter Categories within a Codebook
+# Query params: category, parentCategory, isNetCategory, active, code_min, code_max
+curl --location 'http://localhost:8000/api/code-map/codebook/CB_XXXXXX/categories/filter/?category=game&isNetCategory=true&active=Y' \
+--header 'Authorization: Bearer YOUR_TOKEN'
+
+# Filter with parentCategory=null (top-level categories only):
+curl --location 'http://localhost:8000/api/code-map/codebook/CB_XXXXXX/categories/filter/?parentCategory=null' \
+--header 'Authorization: Bearer YOUR_TOKEN'
+
+# 15. Filter Responses within a Mapping
+# Query params: text, code, confidence_min, confidence_max, page, page_size
+curl --location 'http://localhost:8000/api/code-map/mapping/CB_XXXXXX/responses/filter/?text=connect&code=1&confidence_min=0.8&page=1&page_size=50' \
+--header 'Authorization: Bearer YOUR_TOKEN'
+
+================================================================================
+STAGE 3: REPORT APIs
+================================================================================
+
+# 16. Generate/Regenerate Report
+curl --location 'http://localhost:8000/api/code-map/report/' \
+--header 'Authorization: Bearer YOUR_TOKEN' \
+--header 'Content-Type: application/json' \
+--data '{
+    "codebook_id": "CB_XXXXXX"
+}'
+
+# 17. Get Full Report
+curl --location 'http://localhost:8000/api/code-map/report/CB_XXXXXX/' \
+--header 'Authorization: Bearer YOUR_TOKEN'
+
+# 18. Get Report Summary Only (lightweight)
+curl --location 'http://localhost:8000/api/code-map/report/CB_XXXXXX/summary/' \
+--header 'Authorization: Bearer YOUR_TOKEN'
+
+# 19. Get Chart-Ready Data
+# Query params: type (pie, bar, horizontal_bar, confidence, sentiment, all)
+curl --location 'http://localhost:8000/api/code-map/report/CB_XXXXXX/charts/' \
+--header 'Authorization: Bearer YOUR_TOKEN'
+
+# Get specific chart type:
+curl --location 'http://localhost:8000/api/code-map/report/CB_XXXXXX/charts/?type=pie' \
+--header 'Authorization: Bearer YOUR_TOKEN'
+
+curl --location 'http://localhost:8000/api/code-map/report/CB_XXXXXX/charts/?type=bar' \
+--header 'Authorization: Bearer YOUR_TOKEN'
+
+curl --location 'http://localhost:8000/api/code-map/report/CB_XXXXXX/charts/?type=sentiment' \
+--header 'Authorization: Bearer YOUR_TOKEN'
+
+# 20. Get Category Usage Data
+# Query params: parent, min_count, sort_by (count or percent)
+curl --location 'http://localhost:8000/api/code-map/report/CB_XXXXXX/category-usage/' \
+--header 'Authorization: Bearer YOUR_TOKEN'
+
+# With filters:
+curl --location 'http://localhost:8000/api/code-map/report/CB_XXXXXX/category-usage/?parent=Games&min_count=5&sort_by=percent' \
+--header 'Authorization: Bearer YOUR_TOKEN'
+
+# 21. Get Parent Category Aggregation (for pie charts)
+curl --location 'http://localhost:8000/api/code-map/report/CB_XXXXXX/parent-categories/' \
+--header 'Authorization: Bearer YOUR_TOKEN'
+
+# 22. Get Report Status by ID
+curl --location 'http://localhost:8000/api/code-map/report-status/UUID_HERE/' \
+--header 'Authorization: Bearer YOUR_TOKEN'
+
+# 23. List All Reports (for current user)
+# Query params: status
+curl --location 'http://localhost:8000/api/code-map/reports/' \
+--header 'Authorization: Bearer YOUR_TOKEN'
+
+curl --location 'http://localhost:8000/api/code-map/reports/?status=completed' \
+--header 'Authorization: Bearer YOUR_TOKEN'
+
+================================================================================
+REPORT DATA STRUCTURE
+================================================================================
+
+The full report contains:
+
+1. SUMMARY METRICS:
+   - total_responses: Number of responses mapped
+   - total_categories: Number of categories in codebook
+   - total_net_categories: Number of parent/net categories
+   - total_sub_categories: Number of sub-categories
+   - avg_codes_per_response: Average codes assigned per response
+   - avg_confidence: Average confidence score
+
+2. CATEGORY USAGE:
+   - List of categories with count and percentage
+
+3. CODE POSITION REPORT:
+   - Which codes appear in which positions (Code1, Code2, etc.)
+
+4. CONTROL SUMMARY:
+   - Usage of control codes (997, 998)
+
+5. PARENT CATEGORY SUMMARY:
+   - Aggregated data by parent category (for pie charts)
+
+6. CONFIDENCE DISTRIBUTION:
+   - Histogram data for confidence scores
+
+7. SENTIMENT SUMMARY:
+   - Positive/Negative/Neutral breakdown
+
+8. TOP CATEGORIES:
+   - Top 10 most used categories
+
+9. RESPONSE LENGTH STATS:
+   - Average, min, max length with distribution
+
+10. CHART DATA (pre-formatted):
+    - pieChart: For parent category distribution
+    - barChart: For top categories
+    - horizontalBar: For code position analysis
+    - confidenceChart: For confidence distribution
+    - sentimentDonut: For sentiment breakdown
+
+================================================================================
+AUTO-UPDATE FEATURE
+================================================================================
+
+Reports automatically regenerate when:
+1. MappedResponses is saved with status='completed'
+2. CodebookUpload is updated (if mapping exists)
+
+This ensures reports always reflect the latest data.
+
+================================================================================
+END OF API DOCUMENTATION
+================================================================================
+

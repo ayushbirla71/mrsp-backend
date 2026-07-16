@@ -1,0 +1,6 @@
+id,name,slug,backend_url,frontend_url,logo_focus,logo_un_focus,active
+1,Dashboard,dashboard,/dashboard/,/dashboard,dashboard_focus.png,dashboard_unfocus.png,Active
+2,Documents,documents,/documents/,/documents,docs_focus.png,docs_unfocus.png,Active
+3,Reports,reports,/reports/,/reports,reports_focus.png,reports_unfocus.png,Active
+4,Settings,settings,/settings/,/settings,settings_focus.png,settings_unfocus.png,Inactive
+5,Users,users,/users/,/users,users_focus.png,users_unfocus.png,Active

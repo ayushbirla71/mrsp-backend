@@ -1,0 +1,6 @@
+id,name,slug,backend_url,frontend_url,logo_focus,logo_un_focus,active,created,modified
+5,User Management,userManagement,,/user-management,UserMgtFocus,UserMgtUnfocus,Active,2025-09-20 11:37:39,2025-09-21 09:22:03
+4,Notifications,notifications,/api/notifications/,/notifications,notificationsFocus,notificationsUnfocus,Inactive,2025-09-20 11:27:02,2025-09-21 09:22:03
+3,ScriptKrito,scriptKrito,/api/document-converter/,/document-converter,document_converter_focus.svg,document_converter_on_focus.svg,Active,2025-09-20 11:27:02,2025-09-21 09:22:03
+2,Dashboard,dashboard,/api/dashboard/,/dashboard,dashboard_focus.svg,dashboard_on_focus.svg,Active,2025-09-20 11:27:02,2025-09-21 09:22:03
+1,Accounts,accounts,/api/accounts/,/accounts,AccountsFocus,AccountsUnfocus,Active,2025-09-20 11:27:02,2025-09-21 09:22:03

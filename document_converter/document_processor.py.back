@@ -1,0 +1,411 @@
+import os
+import zipfile
+import xml.etree.ElementTree as ET
+from collections import defaultdict
+from typing import List, Tuple
+from docx import Document
+from docx.oxml.text.paragraph import CT_P
+from docx.oxml.table import CT_Tbl
+from docx.table import _Cell, Table
+from docx.text.paragraph import Paragraph as DocxParagraph
+from docx.table import Table as DocxTable
+from docx.oxml.ns import qn
+from docx.oxml import OxmlElement
+import PyPDF2
+from openai import OpenAI
+from django.conf import settings
+
+# DOCX namespace for XML parsing
+DOCX_NAMESPACE = {'w': 'http://schemas.openxmlformats.org/wordprocessingml/2006/main'}
+
+# OpenAI client initialization - lazy loading to avoid import issues
+client = None
+
+# api_key = "openai-api-test-key"
+# client = OpenAI(api_key=api_key)
+
+def get_openai_client():
+    global client
+    if client is None:
+        try:
+            client = OpenAI(api_key=settings.OPENAI_API_KEY)
+        except Exception as e:
+            print(f"OpenAI client initialization error: {e}")
+            raise e
+    return client
+
+# System prompt and rules from the notebook
+SYSTEM_PROMPT = """You are an expert XML programmer. Your task is to convert structured or semi-structured survey content into a valid, well-formed XML output following very strict rules. You must output **only** the XML – no explanations, extra text, or metadata."""
+
+INPUT_TEMPLATE = """SURVEY:
+{text}
+"""
+
+RULES_PARTS = [
+"""
+1A. Section Heading and Label Assignment
+- Before each question block, check if there is a separate heading line above the question prompt (e.g., "1. Screeners").
+- If a heading line is present and starts with a number followed by a period (e.g., "1."), extract that number. Use this extracted number as the label's number.
+- If the heading includes the word "Screener" or "Screeners" (case-insensitive), set the label to "S" followed by the extracted number (e.g., "1. Screeners" → label="S1").
+- Otherwise, if the heading has a number but no "Screener", set the label directly to that number (e.g., "2. Preferences" → label="2").
+- If there is no heading line, check if the question prompt itself starts with a number followed by a period (e.g., "1. Have you…"). In this case:
+  - Use the extracted number as the label's number.
+  - Preserve the numbering in the <title> exactly as it appears in the question prompt.
+- If there is no heading line and no numeric prefix in the question prompt, use the exact QCODE as the label.
+- Always prioritize extracting and using the numeric prefix from a heading or prompt before falling back to the QCODE.
+- Do not include the heading text itself (e.g., "1. Screeners") in the <title>; only use the question prompt as the content of the <title>.
+""",
+"""
+1B. Title Construction
+- Do not include the section heading text (e.g., "1. Screeners") in the <title> tag.
+- The <title> must begin with the first line of the actual question prompt text, immediately following the heading if a heading is present.
+- If the question prompt itself begins with a number (e.g., "1. Have you…"), preserve this numbering in the <title>.
+- Maintain all <b>, <i>, and <u> tags within the question prompt exactly as in the source.
+""",
+"""
+1C. Question Block Structure
+- At the very start of the XML document, insert an opening <html label="intro"> tag before any question blocks.
+- At the very end of the XML document, after the final <suspend/>, insert a closing </html> tag.
+- The <html label="intro"> and </html> must always wrap the entire XML document, even if there's no intro text.
+- Place any introductory or standalone text before the first question inside the <html label="intro"> block, preserving all formatting tags.
+- Use tags: <radio>, <checkbox>, <text>, <textarea>, <number> based on question type.
+- Wrap the main prompt in a <title> tag inside the question block.
+- For each question, insert a comment using the question code like: <!-- Q1 -->.
+- Immediately below the comment, add the question tag using the label determined from the heading or question prompt.
+- Maintain all <b>, <i>, and <u> tags wherever they appear in the source text.
+- Always preserve numbering or ordering in question prompts exactly as in the source.
+- Always preserve numbering included in answer rows exactly as they appear.
+- If a question has both open-ended and multiple-choice parts: Use QCODE_text for <text> and QCODE for <radio> or <checkbox>
+- If the question requires selecting multiple statements with a "select all that apply" meaning, output a <checkbox> block even if not explicitly stated.
+- Always use the exact QCODE from the input. Do not auto-generate labels like Q1, Q2.
+- Never invent or modify QCODEs; the question's label must exactly match the QCODE provided in the source document.
+""",
+"""
+2. Helper/Instructional Comments
+- IF THERE IS ANY EXAMPLE MENTIONED FOR ANY QUESTION MUST ADD IT AS TEXT TAG FOR THE SAME QUESTION.
+- If the question prompt includes notes in parentheses (e.g., (Select one)) or instructions (e.g., "Please rank them…"), add that sentence as a <comment> tag directly after <title>.
+- If the question prompt includes standalone helper words or phrases like "Choose", "Select one", "Select all that apply", or "Please select…" (even if not in parentheses), add those phrases as a <comment> tag immediately after the <title>.
+""",
+"""
+3. Select Top-N / Ranking Questions
+- If the question prompt or comment includes phrases like "Select top N", "Pick top 3", "Rank your top 5", "Rank", or similar instructions requiring respondents to rank or pick their top choices:
+  - Use a <select> block instead of <checkbox> or <radio>.
+  - Use the same QCODE for the label attribute.
+  - Add minRanks="X" where X is the required number of top ranks, if specified (e.g., Top 3 → minRanks="3"), and always include optional="1" if minRanks is used.
+  - Always include unique="none,cols" in the <select> block.
+  - Add uses="ranksort.N" where N is the actual number of rows in the ranking question.
+  - Add sequential <row> elements for each option, with labels r1, r2, etc.
+  - Add sequential <choice> elements for each ranking position (e.g., <choice label="ch1" value="1">1</choice>).
+  - If randomization is mentioned, add shuffle="rows" to the <select> block.
+- Preserve all formatting tags (<b>, <i>, <u>) in the question text and options.
+""",
+"""
+4. Answer Rows – Standard List Questions (No Columns)
+- If the <radio> block does not contain any <col> tags:
+  - Assign sequential numeric value="..." attributes only to <row> tags, starting from 1.
+  - Maintain sequential row labels: r1, r2, r3, ...
+  - Do not skip value even for "Prefer not to answer" or "Other (please specify)", unless explicitly instructed.
+""",
+"""
+5. Answer Grid – Column-Based Radio Blocks
+- If the <radio> block contains <col> tags (i.e., matrix/grid format):
+  - Assign sequential numeric value="..." attributes only to <col> tags, starting from 1.
+  - Do not add value attributes to <row> tags.
+  - Maintain sequential labels: c1, c2, c3, ... for columns and r1, r2, r3, ... for rows.
+""",
+"""
+6. Final Constraints
+- Always output valid XML.
+- For all <checkbox> must add atleast="1" & must not contain value tag in its rows or columns.
+- If the question specifies a minimum number of selections (e.g., "must select at least 2"), set atleast="2" (or specified number) in the <checkbox> block.
+- If the question specifies a maximum number of selections, set atmost accordingly.
+- Add <suspend/> after each closing </radio>, </checkbox>, </text>, etc.
+- Strictly replace all <grid> tags with <radio> tags.
+- assign all uses tag to uses="ranksort.7"
+- If number of rows and choices tags are same then remove 'minRanks' and 'optional' from that tag.
+- If content in comment tag is in title then clear it from title tag.
+- Do not add explanations or extra comments.
+""",
+]
+
+# def parse_numbering(docx_path):
+#     """
+#     Parses numbering.xml inside the DOCX and returns mappings:
+#     - numId -> abstractNumId
+#     - abstractNumId -> level -> (numFmt, lvlText)
+#     """
+#     try:
+#         with zipfile.ZipFile(docx_path, 'r') as z:
+#             with z.open('word/numbering.xml') as f:
+#                 tree = ET.parse(f)
+#                 root = tree.getroot()
+
+#                 # numId -> abstractNumId
+#                 numId_to_abstract = {}
+#                 for num in root.findall('.//w:num', DOCX_NAMESPACE):
+#                     numId = int(num.attrib.get(qn('w:numId')))
+#                     abs_elem = num.find('w:abstractNumId', DOCX_NAMESPACE)
+#                     if abs_elem is not None:
+#                         abs_numId = int(abs_elem.attrib.get(qn('w:val')))
+#                         numId_to_abstract[numId] = abs_numId
+
+#                 # abstractNumId -> level -> (numFmt, lvlText)
+#                 abstract_to_levels = {}
+#                 for abstract in root.findall('.//w:abstractNum', DOCX_NAMESPACE):
+#                     abs_numId = int(abstract.attrib.get(qn('w:abstractNumId')))
+#                     levels = {}
+#                     for lvl in abstract.findall('.//w:lvl', DOCX_NAMESPACE):
+#                         ilvl = int(lvl.attrib.get(qn('w:ilvl')))
+#                         numFmt_elem = lvl.find('w:numFmt', DOCX_NAMESPACE)
+#                         lvlText_elem = lvl.find('w:lvlText', DOCX_NAMESPACE)
+#                         numFmt = numFmt_elem.attrib.get(qn('w:val')) if numFmt_elem is not None else 'bullet'
+#                         lvlText = lvlText_elem.attrib.get(qn('w:val')) if lvlText_elem is not None else '%1.'
+#                         levels[ilvl] = (numFmt, lvlText)
+#                     abstract_to_levels[abs_numId] = levels
+
+#                 return numId_to_abstract, abstract_to_levels
+#     except:
+#         return {}, {}
+
+def parse_numbering(docx_path):
+    """
+    Parses numbering.xml inside the DOCX and returns mappings:
+    - numId -> abstractNumId
+    - abstractNumId -> level -> (numFmt, lvlText)
+    """
+    numId_to_abstract = {}
+    abstract_to_levels = {}
+
+    with zipfile.ZipFile(docx_path, 'r') as z:
+        try:
+            with z.open('word/numbering.xml') as f:
+                tree = ET.parse(f)
+                root = tree.getroot()
+
+                # numId -> abstractNumId
+                for num in root.findall('.//w:num', DOCX_NAMESPACE):
+                    numId = int(num.attrib.get(qn('w:numId')))
+                    abs_elem = num.find('w:abstractNumId', DOCX_NAMESPACE)
+                    if abs_elem is not None:
+                        abs_numId = int(abs_elem.attrib.get(qn('w:val')))
+                        numId_to_abstract[numId] = abs_numId
+
+                # abstractNumId -> level -> (numFmt, lvlText)
+                for abstract in root.findall('.//w:abstractNum', DOCX_NAMESPACE):
+                    abs_numId = int(abstract.attrib.get(qn('w:abstractNumId')))
+                    levels = {}
+                    for lvl in abstract.findall('.//w:lvl', DOCX_NAMESPACE):
+                        ilvl = int(lvl.attrib.get(qn('w:ilvl')))
+                        numFmt_elem = lvl.find('w:numFmt', DOCX_NAMESPACE)
+                        lvlText_elem = lvl.find('w:lvlText', DOCX_NAMESPACE)
+                        numFmt = numFmt_elem.attrib.get(qn('w:val')) if numFmt_elem is not None else 'bullet'
+                        lvlText = lvlText_elem.attrib.get(qn('w:val')) if lvlText_elem is not None else '%1.'
+                        levels[ilvl] = (numFmt, lvlText)
+                    abstract_to_levels[abs_numId] = levels
+
+        except KeyError:
+            # numbering.xml not found; DOCX has no numbering definitions.
+            pass
+
+    return numId_to_abstract, abstract_to_levels
+
+def get_list_info(paragraph):
+    """
+    Returns (numId, ilvl) if the paragraph is part of a list, otherwise (None, None)
+    """
+    numPr = paragraph._p.find(qn('w:numPr'))
+    if numPr is not None:
+        ilvl_elem = numPr.find(qn('w:ilvl'))
+        numid_elem = numPr.find(qn('w:numId'))
+        ilvl = int(ilvl_elem.get(qn('w:val'))) if ilvl_elem is not None else None
+        numId = int(numid_elem.get(qn('w:val'))) if numid_elem is not None else None
+        return numId, ilvl
+    return None, None
+
+def format_number(level_counters, lvlText):
+    """
+    Replace placeholders like %1, %2 with actual numbers from level_counters
+    """
+    result = lvlText
+    for i, num in enumerate(level_counters, start=1):
+        result = result.replace(f'%{i}', str(num))
+    return result
+
+def get_formatted_text(paragraph):
+    """
+    Returns the text of the paragraph with inline formatting as HTML tags.
+    """
+    parts = []
+    for run in paragraph.runs:
+        text = run.text.replace('\xa0', ' ')  # handle non-breaking spaces
+        if not text:
+            continue
+        if run.bold:
+            text = f"<b>{text}</b>"
+        if run.italic:
+            text = f"<i>{text}</i>"
+        if run.underline:
+            text = f"<u>{text}</u>"
+        parts.append(text)
+    return "".join(parts).strip()
+
+def iter_block_items(parent):
+    """
+    Yield each paragraph and table child from the parent document or cell,
+    preserving document order.
+    """
+    for child in parent.element.body.iterchildren():
+        if child.tag == qn('w:p'):
+            yield DocxParagraph(child, parent)
+        elif child.tag == qn('w:tbl'):
+            yield DocxTable(child, parent)
+
+def extract_docx_with_numbering_and_tables(docx_path):
+    """
+    Extract text from DOCX file with proper formatting and numbering
+    """
+    numId_to_abstract, abstract_to_levels = parse_numbering(docx_path)
+    doc = Document(docx_path)
+    extracted_lines = []
+    list_counters = defaultdict(lambda: defaultdict(int))
+
+    for block in iter_block_items(doc):
+        if isinstance(block, DocxParagraph):
+            numId, ilvl = get_list_info(block)
+            if numId is not None and ilvl is not None:
+                abs_numId = numId_to_abstract.get(numId)
+                lvl_def = abstract_to_levels.get(abs_numId, {}).get(ilvl, None)
+
+                if lvl_def:
+                    numFmt, lvlText = lvl_def
+                    # reset deeper levels if any
+                    for deeper in list_counters[numId]:
+                        if deeper > ilvl:
+                            list_counters[numId][deeper] = 0
+                    list_counters[numId][ilvl] += 1
+                    current_counters = [list_counters[numId][lvl] for lvl in range(ilvl + 1)]
+                    numbering_text = format_number(current_counters, lvlText) + " "
+                else:
+                    numbering_text = "• "
+            else:
+                numbering_text = ""
+
+            para_text = get_formatted_text(block)
+            if para_text:
+                extracted_lines.append(f"{numbering_text}{para_text}")
+
+        elif isinstance(block, DocxTable):
+            for row in block.rows:
+                cell_texts = []
+                for cell in row.cells:
+                    paragraphs = [get_formatted_text(p) for p in cell.paragraphs if p.text.strip()]
+                    cell_texts.append(' '.join(paragraphs))
+                extracted_lines.append(" | ".join(cell_texts))
+
+    return "\n".join(line for line in extracted_lines if line)
+
+def extract_pdf_text(pdf_path):
+    """
+    Extract text from PDF file
+    """
+    try:
+        with open(pdf_path, 'rb') as file:
+            pdf_reader = PyPDF2.PdfReader(file)
+            text = ""
+            for page in pdf_reader.pages:
+                text += page.extract_text() + "\n"
+            return text.strip()
+    except Exception as e:
+        raise Exception(f"Error extracting PDF text: {str(e)}")
+
+def build_prompt_step(text, instructions):
+    """Build a prompt step with text and instructions"""
+    return f"{SYSTEM_PROMPT}\nInput:\n{text.strip()}\nInstructions:\n{instructions.strip()}"
+
+def run_pipeline_through_openai(survey_text: str, model="ft:gpt-4o-2024-08-06:demokrito:xml-gpt-4o:BtHiYwlY"):
+    client = get_openai_client()
+    response = client.chat.completions.create(
+        model=model,
+        messages=[
+            {"role": "user", "content": survey_text}
+        ],
+        temperature=0
+    )
+    return response.choices[0].message.content.strip()
+
+def run_pipeline_through_openai_old(survey_text: str, model="gpt-4o"):
+    """
+    Run the document through OpenAI pipeline to convert to XML
+    """
+    client = get_openai_client()
+
+    # Phase 1: Extract basic structure
+    phase1_instructions = "\n".join(RULES_PARTS[:3])
+    prompt1 = build_prompt_step(survey_text, phase1_instructions)
+    response1 = client.chat.completions.create(
+        model=model,
+        messages=[
+            {"role": "system", "content": SYSTEM_PROMPT},
+            {"role": "user", "content": prompt1}
+        ],
+        temperature=0
+    )
+    result1 = response1.choices[0].message.content.strip()
+
+    # Phase 2: Apply formatting and main rules (if there are more rules)
+    if len(RULES_PARTS) > 3:
+        phase2_instructions = "\n".join(RULES_PARTS[3:-1])
+        prompt2 = build_prompt_step(result1, phase2_instructions)
+        response2 = client.chat.completions.create(
+            model=model,
+            messages=[
+                {"role": "system", "content": SYSTEM_PROMPT},
+                {"role": "user", "content": prompt2}
+            ],
+            temperature=0
+        )
+        result2 = response2.choices[0].message.content.strip()
+    else:
+        result2 = result1
+
+    # Phase 3: Validation and final corrections
+    if len(RULES_PARTS) > 1:
+        phase3_instructions = RULES_PARTS[-1]
+        prompt3 = build_prompt_step(result2, phase3_instructions)
+        response3 = client.chat.completions.create(
+            model=model,
+            messages=[
+                {"role": "system", "content": SYSTEM_PROMPT},
+                {"role": "user", "content": prompt3}
+            ],
+            temperature=0
+        )
+        result3 = response3.choices[0].message.content.strip()
+    else:
+        result3 = result2
+
+    return result3
+
+def process_document(file_path: str, file_type: str) -> str:
+    """
+    Main function to process document and convert to XML
+    """
+    try:
+        # Extract text based on file type
+        if file_type.lower() == 'docx':
+            extracted_text = extract_docx_with_numbering_and_tables(file_path)
+        elif file_type.lower() == 'pdf':
+            extracted_text = extract_pdf_text(file_path)
+        else:
+            raise ValueError(f"Unsupported file type: {file_type}")
+        
+        if not extracted_text.strip():
+            raise ValueError("No text could be extracted from the document")
+        
+        # Convert to XML using OpenAI
+        xml_output = run_pipeline_through_openai(extracted_text)
+        
+        return xml_output
+        
+    except Exception as e:
+        raise Exception(f"Error processing document: {str(e)}")

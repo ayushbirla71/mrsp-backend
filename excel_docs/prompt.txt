@@ -1,0 +1,255 @@
+You are a senior Django backend engineer.
+
+Your task is to design and implement a Django app with REST APIs that support:
+1) A versioned Excel-like grid using PostgreSQL JSONB
+2) A document upload and multi-step processing pipeline
+3) Full data lineage, immutability, and audit safety
+
+--------------------------------------------------
+EXISTING MODELS (DO NOT MODIFY)
+--------------------------------------------------
+
+Sheet
+- Logical spreadsheet identity
+- Owned by a user
+
+SheetVersion
+- Immutable snapshot of grid data (JSONB)
+- Versioned per Sheet
+- Only one is_current = True per Sheet
+- purpose ∈ {manual, raw, codebook, response}
+
+ExcelDocumentFile
+- Upload + workflow controller
+- Tracks processing status
+- Links to SheetVersion:
+    - raw_file
+    - code_book
+    - response
+
+--------------------------------------------------
+CORE PRINCIPLES (NON-NEGOTIABLE)
+--------------------------------------------------
+- SheetVersion rows are IMMUTABLE
+- Every change creates a NEW SheetVersion
+- ExcelDocumentFile controls workflow state
+- Full lineage raw → codebook → response must be preserved
+- All write operations must be atomic
+- Views must be thin; logic lives in services/utils
+
+--------------------------------------------------
+PART 1: DOCUMENT PROCESSING PIPELINE
+--------------------------------------------------
+
+API 1: Upload Document
+POST /api/document/upload/
+
+Responsibilities:
+- Accept PDF / DOCX file
+- Validate authenticated user
+- Create ExcelDocumentFile with status = "pending"
+- Store uploaded file
+- Trigger async processing (thread or Celery)
+- Return document_id and status
+
+--------------------------------------------------
+ASYNC ORCHESTRATOR
+--------------------------------------------------
+
+Implement:
+process_document_async(document_id)
+
+Responsibilities:
+- Load ExcelDocumentFile
+- Execute s1 → s2 → s3 sequentially
+- Wrap each step in a DB transaction
+- On error:
+    - status = "failed"
+    - save error_message
+- On success:
+    - status = "completed"
+
+--------------------------------------------------
+STEP 1: s1.py – Raw Extraction
+--------------------------------------------------
+Input:
+- ExcelDocumentFile
+- Uploaded file path
+
+Process:
+- Read PDF / DOCX
+- Extract tabular content
+- Convert to JSON grid:
+  {
+    columns: [],
+    rows: [],
+    cells: {},
+    metadata: {}
+  }
+
+Output:
+- Create Sheet (if not exists)
+- Create SheetVersion:
+    purpose = "raw"
+    version = 1
+    is_current = True
+- Link to ExcelDocumentFile.raw_file
+- Update status = "processing"
+
+--------------------------------------------------
+STEP 2: s2.py – Codebook / Normalization
+--------------------------------------------------
+Input:
+- ExcelDocumentFile.raw_file
+
+Process:
+- Clean / normalize grid_data
+
+Output:
+- Create NEW SheetVersion:
+    purpose = "codebook"
+    version = previous + 1
+    is_current = True
+- Mark previous is_current = False
+- Link to ExcelDocumentFile.code_book
+
+--------------------------------------------------
+STEP 3: s3.py – Final Response
+--------------------------------------------------
+Input:
+- ExcelDocumentFile.code_book
+
+Process:
+- Apply final business logic
+
+Output:
+- Create NEW SheetVersion:
+    purpose = "response"
+    version = previous + 1
+    is_current = True
+- Mark previous is_current = False
+- Link to ExcelDocumentFile.response
+- Update ExcelDocumentFile.status = "completed"
+
+--------------------------------------------------
+API 2: Document Status
+--------------------------------------------------
+GET /api/document/{id}/status/
+
+Returns:
+- status
+- error_message
+- raw_file_id
+- code_book_id
+- response_id
+
+--------------------------------------------------
+PART 2: EXCEL-LIKE GRID OPERATIONS
+--------------------------------------------------
+
+GRID JSON STRUCTURE
+--------------------------------------------------
+grid_data = {
+  "columns": [
+    { "id": "col1", "name": "Name", "position": 1, "metadata": {} }
+  ],
+  "rows": [
+    { "id": "row1", "position": 1, "metadata": {} }
+  ],
+  "cells": {
+    "row1-col1": { "value": "ABC", "format": {} }
+  },
+  "metadata": {}
+}
+
+--------------------------------------------------
+GRID RULES
+--------------------------------------------------
+- All grid updates use purpose = "manual"
+- Every grid mutation creates a NEW SheetVersion
+- Filtering is NON-PERSISTENT
+- Sorting & reordering ARE persistent
+
+--------------------------------------------------
+API 3: Get Current Sheet
+--------------------------------------------------
+GET /api/sheets/{sheet_id}/
+
+Returns:
+- sheet_id
+- current_version
+- grid_data
+
+--------------------------------------------------
+API 4: Update Cell Value (Edit / Drag & Drop)
+--------------------------------------------------
+PATCH /api/sheets/{sheet_id}/cell/
+
+Body:
+{
+  "row_id": "row1",
+  "col_id": "col2",
+  "value": "New Value",
+  "format": {}
+}
+
+Behavior:
+- select_for_update current SheetVersion
+- Update grid_data.cells
+- Create NEW SheetVersion
+- Mark previous is_current = False
+
+--------------------------------------------------
+API 5: Reorder Rows (Drag & Drop)
+--------------------------------------------------
+POST /api/sheets/{sheet_id}/rows/reorder/
+
+Body:
+{
+  "row_order": ["row3", "row1", "row2"]
+}
+
+--------------------------------------------------
+API 6: Reorder Columns (Drag & Drop)
+--------------------------------------------------
+POST /api/sheets/{sheet_id}/columns/reorder/
+
+Body:
+{
+  "column_order": ["col2", "col1", "col3"]
+}
+
+--------------------------------------------------
+API 7: Sort Rows by Column
+--------------------------------------------------
+POST /api/sheets/{sheet_id}/sort/
+
+Body:
+{
+  "column_id": "col2",
+  "order": "asc"
+}
+
+--------------------------------------------------
+API 8: Filter Rows (Non-Persistent)
+--------------------------------------------------
+POST /api/sheets/{sheet_id}/filter/
+
+Body:
+{
+  "column_id": "col3",
+  "operator": "contains",
+  "value": "Delhi"
+}
+
+Behavior:
+- Apply filter in-memory
+- DO NOT create SheetVersion
+
+--------------------------------------------------
+TRANSACTION & CONCURRENCY
+--------------------------------------------------
+- Use select_for_update()
+- Wrap mutations in atomic transactions
+- Reject updates if current vers
+
